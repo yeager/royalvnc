@@ -102,8 +102,7 @@ public final class VNCCAFramebufferView: NSView, VNCFramebufferView {
 	private var trackingArea: NSTrackingArea?
 	private var mouseFocusObservers: [NSObjectProtocol] = []
 	private var previousHotKeyMode: UnsafeMutableRawPointer?
-    private var pressedMouseButtonRawValues = Set<Int>()
-    private var lastValidMousePosition: (x: UInt16, y: UInt16)?
+    private var pressedMouseButtons: [VNCMouseButton: UInt16Point] = [:]
 	private var keyEventTracker = VNCKeyEventTracker()
     
     private static let enableMetalRendering = true
@@ -397,133 +396,91 @@ private extension VNCCAFramebufferView {
 
 // MARK: - Mouse Input
 extension VNCCAFramebufferView {
-	func handleMouseMoved(with event: NSEvent) {
-		guard let connection,
-              let position = rememberedMousePosition(of: event) else {
-            return
-        }
-
-        connection.mouseMove(x: position.x, y: position.y)
-	}
-
-	func handleMouseDown(with event: NSEvent) {
-		window?.makeFirstResponder(self)
-		becomeFirstResponder()
-
-        handleMouseButtonDown(.left, with: event)
-	}
-
-	func handleMouseDragged(with event: NSEvent) {
-        handleMouseButtonDragged(.left, with: event)
-	}
-
-	func handleMouseUp(with event: NSEvent) {
-        handleMouseButtonUp(.left, with: event)
-	}
-
-	func handleRightMouseDown(with event: NSEvent) {
-        handleMouseButtonDown(.right, with: event)
-	}
-
-	func handleRightMouseDragged(with event: NSEvent) {
-        handleMouseButtonDragged(.right, with: event)
-	}
-
-	func handleRightMouseUp(with event: NSEvent) {
-        handleMouseButtonUp(.right, with: event)
-	}
-
-	func handleOtherMouseDown(with event: NSEvent) {
-		guard isMiddleButton(event: event) else { return }
-
-        handleMouseButtonDown(.middle, with: event)
-	}
-
-	func handleOtherMouseDragged(with event: NSEvent) {
-		guard isMiddleButton(event: event) else { return }
-        handleMouseButtonDragged(.middle, with: event)
-	}
-
-	func handleOtherMouseUp(with event: NSEvent) {
-		guard isMiddleButton(event: event) else { return }
-        handleMouseButtonUp(.middle, with: event)
-	}
-
-    private func rememberedMousePosition(of event: NSEvent) -> UInt16Point? {
-        guard let position = scaledContentRelativePosition(of: event) else {
-            return nil
-        }
-
-        lastValidMousePosition = (x: position.x, y: position.y)
-        return position
-    }
-
-    private func handleMouseButtonDown(_ button: VNCMouseButton, with event: NSEvent) {
+    func handleMouseMoved(with event: NSEvent) {
         guard let connection,
-              let position = rememberedMousePosition(of: event) else {
-            return
-        }
-
-        connection.mouseButtonDown(button, x: position.x, y: position.y)
-        pressedMouseButtonRawValues.insert(button.rawValue)
-    }
-
-    private func handleMouseButtonDragged(_ button: VNCMouseButton, with event: NSEvent) {
-        guard pressedMouseButtonRawValues.contains(button.rawValue),
-              let connection,
-              let position = rememberedMousePosition(of: event) else {
-            return
-        }
-
+              let position = scaledContentRelativePosition(of: event) else { return }
         connection.mouseMove(x: position.x, y: position.y)
     }
 
-    private func handleMouseButtonUp(_ button: VNCMouseButton, with event: NSEvent) {
-        guard pressedMouseButtonRawValues.contains(button.rawValue),
-              let connection else {
-            return
-        }
+    func handleMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        becomeFirstResponder()
+        guard let connection,
+              let position = scaledContentRelativePosition(of: event) else { return }
+        pressMouseButton(.left, at: position, connection: connection)
+    }
 
-        let position = rememberedMousePosition(of: event)
-            ?? lastValidMousePosition.map { UInt16Point(x: $0.x, y: $0.y) }
+    func handleMouseDragged(with event: NSEvent) { dragMouseButton(.left, with: event) }
+    func handleMouseUp(with event: NSEvent) { releaseMouseButton(.left, with: event) }
 
-        guard let position else { return }
+    func handleRightMouseDown(with event: NSEvent) {
+        guard let connection,
+              let position = scaledContentRelativePosition(of: event) else { return }
+        pressMouseButton(.right, at: position, connection: connection)
+    }
+
+    func handleRightMouseDragged(with event: NSEvent) { dragMouseButton(.right, with: event) }
+    func handleRightMouseUp(with event: NSEvent) { releaseMouseButton(.right, with: event) }
+
+    func handleOtherMouseDown(with event: NSEvent) {
+        guard isMiddleButton(event: event), let connection,
+              let position = scaledContentRelativePosition(of: event) else { return }
+        pressMouseButton(.middle, at: position, connection: connection)
+    }
+
+    func handleOtherMouseDragged(with event: NSEvent) {
+        guard isMiddleButton(event: event) else { return }
+        dragMouseButton(.middle, with: event)
+    }
+
+    func handleOtherMouseUp(with event: NSEvent) {
+        guard isMiddleButton(event: event) else { return }
+        releaseMouseButton(.middle, with: event)
+    }
+
+    private func pressMouseButton(_ button: VNCMouseButton,
+                                  at position: UInt16Point,
+                                  connection: VNCConnection) {
+        pressedMouseButtons[button] = position
+        connection.mouseButtonDown(button, x: position.x, y: position.y)
+    }
+
+    private func dragMouseButton(_ button: VNCMouseButton, with event: NSEvent) {
+        guard pressedMouseButtons[button] != nil,
+              let connection,
+              let position = scaledContentRelativePosition(of: event) else { return }
+        pressedMouseButtons[button] = position
+        connection.mouseButtonDown(button, x: position.x, y: position.y)
+    }
+
+    private func releaseMouseButton(_ button: VNCMouseButton, with event: NSEvent) {
+        guard let lastPosition = pressedMouseButtons.removeValue(forKey: button),
+              let connection else { return }
+        let position = scaledContentRelativePosition(of: event) ?? lastPosition
         connection.mouseButtonUp(button, x: position.x, y: position.y)
-        pressedMouseButtonRawValues.remove(button.rawValue)
     }
 
     private func releasePressedMouseButtons() {
-        guard let connection,
-              let lastValidMousePosition else {
+        guard let connection else {
+            pressedMouseButtons.removeAll()
             return
         }
-
-        for rawValue in pressedMouseButtonRawValues.sorted() {
-            guard let button = VNCMouseButton(rawValue: rawValue) else { continue }
-            connection.mouseButtonUp(button,
-                                     x: lastValidMousePosition.x,
-                                     y: lastValidMousePosition.y)
-            pressedMouseButtonRawValues.remove(rawValue)
+        for (button, position) in pressedMouseButtons {
+            connection.mouseButtonUp(button, x: position.x, y: position.y)
         }
+        pressedMouseButtons.removeAll()
     }
 
-	func handleScrollWheel(with event: NSEvent) {
-		guard let position = scaledContentRelativePosition(of: event) else { return }
-
-		let scrollDelta = CGPoint(x: event.scrollingDeltaX,
-								  y: event.scrollingDeltaY)
-
-		handleScrollWheel(scrollDelta: scrollDelta,
-						  hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas,
+    func handleScrollWheel(with event: NSEvent) {
+        guard let position = scaledContentRelativePosition(of: event) else { return }
+        let scrollDelta = CGPoint(x: event.scrollingDeltaX, y: event.scrollingDeltaY)
+        handleScrollWheel(scrollDelta: scrollDelta,
+                          hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas,
                           mousePositionX: position.x,
                           mousePositionY: position.y)
-	}
+    }
 
-	func isMiddleButton(event: NSEvent) -> Bool {
-		let isIt = event.buttonNumber == 2
-
-		return isIt
-	}
+    func isMiddleButton(event: NSEvent) -> Bool { event.buttonNumber == 2 }
 }
 
 // MARK: - Keyboard Input
